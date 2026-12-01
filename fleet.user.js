@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Fleet: обращение в поддержку по шаблону
 // @namespace    https://github.com/AkzholKozhatai/fleet-userscript
-// @version      1.0.0
+// @version      1.0.1
 // @description  Инструменты и шаблоны обращений для Yandex Fleet
 // @match        https://fleet.yandex.kz/*
 // @run-at       document-start
@@ -33,7 +33,7 @@
 
   const REASONS = [
     { label: 'АФ норм' },
-    { label: 'Вывод недоступен' },
+    { label: 'Обнова тест' },
     { label: 'Другое', custom: true },
   ];
 
