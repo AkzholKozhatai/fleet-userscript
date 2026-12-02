@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Fleet: обращение в поддержку по шаблону
 // @namespace    https://github.com/AkzholKozhatai/fleet-userscript
-// @version      1.0.2
+// @version      1.0.3
 // @description  Инструменты и шаблоны обращений для Yandex Fleet
 // @match        https://fleet.yandex.kz/*
 // @run-at       document-start
@@ -68,12 +68,26 @@
       text: 'Здравствуйте! Водителю не поступили деньги за заказ, хотя он был успешно выполнен. Просим проверить ситуацию и начислить оплату водителю. Спасибо!' },
     { id: 'client_unpaid', page: 'order', topic: 'orders', sub: 'complaint', title: 'Клиент не оплатил заказ',
       text: 'Здравствуйте! Клиент не оплатил заказ. Просим принять меры и рассмотреть возможность выплаты компенсации водителю. Спасибо!' },
+      { id: 'distant_orders', page: 'order', topic: 'orders', sub: 'payment', title: 'Дальние заказы',
+  text: 'Здравствуйте! Водитель жалуется на частые заказы с дальней подачей. Просим по возможности предоставлять ему заказы с более близкой подачей, чтобы сократить расстояние до клиента и время ожидания. Спасибо!' },
+      { id: 'cheap_orders', page: 'order', topic: 'orders', sub: 'payment', title: 'Дешёвые заказы',
+  text: 'Здравствуйте! Водитель недоволен стоимостью заказа. Просим пересчитать стоимость заказа, так как она слишком низкая с учётом пройденного расстояния и времени, затраченного водителем на выполнение заказа. Спасибо!' },
     { id: 'client_cancel', page: 'order', topic: 'orders', sub: 'complaint', title: 'Отмена заказа клиентом',
       text: 'Здравствуйте! Водитель преодолел большое расстояние до места подачи, однако по его прибытии клиент отменил заказ. Просим проверить ситуацию и принять меры в отношении клиента. Спасибо!' },
     { id: 'complete_order', page: 'order', topic: 'orders', sub: 'completing', title: 'Завершение заказа',
       text: 'Здравствуйте! Водитель уже передал заказ клиенту, и клиент получил его. Просим завершить заказ. Спасибо!' },
     { id: 'client_unreachable', page: 'order', topic: 'orders', sub: 'completing', title: 'Клиент вне связи (доставка)',
       text: 'Здравствуйте! Клиент не выходит на связь, водитель уже ожидает на месте. Самостоятельно отменить заказ водитель не может. Просим отменить заказ со стороны сервиса. Спасибо!' },
+          { id: 'photo_car', page: 'driver', topic: 'drivers', sub: 'restrictions', title: 'Фотоконтроль автомобиля',
+      text: 'Здравствуйте! Водитель прошёл фотоконтроль автомобиля, однако проверка до сих пор не завершена. Просим по возможности ускорить процесс проверки, так как водитель ожидает подтверждения и не может полноценно пользоваться сервисом. Спасибо!' },
+    { id: 'photo_passport', page: 'driver', topic: 'drivers', sub: 'restrictions', title: 'Фотоконтроль паспорта',
+      text: 'Здравствуйте! Водитель прошёл фотоконтроль паспорта, однако проверка всё ещё находится в обработке. Просим по возможности ускорить проверку документов, чтобы водитель мог продолжить работу без лишнего ожидания. Спасибо!' },
+    { id: 'photo_branding', page: 'driver', topic: 'drivers', sub: 'restrictions', title: 'Фотоконтроль брендинга',
+      text: 'Здравствуйте! Водитель прошёл фотоконтроль брендинга автомобиля, однако результат проверки до сих пор не поступил. Просим по возможности ускорить процесс рассмотрения, чтобы водитель мог продолжить работу на линии. Спасибо!' },
+          { id: 'client_no_show', page: 'order', topic: 'orders', sub: 'complaint', title: 'Клиент не вышел',
+      text: 'Здравствуйте! Водитель прибыл на место подачи, однако клиент так и не вышел на связь и не подошёл к автомобилю. В результате водитель потратил своё время и топливо, чтобы добраться до места подачи, но поездка не состоялась. Просим проверить ситуацию и принять соответствующие меры в отношении клиента. Спасибо!' },
+    { id: 'client_conflict', page: 'order', topic: 'orders', sub: 'complaint', title: 'Конфликтный клиент',
+      text: 'Здравствуйте! Клиент без видимых причин начал конфликтовать с водителем и провоцировать ссору. Просим разобраться в ситуации и учесть поведение клиента. Также просим не принимать его жалобу на водителя без проверки обстоятельств и подтверждения вины водителя. Спасибо!' },
   ];
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -384,17 +398,39 @@
   }
   const segAddrs = (btn) => [...btn.querySelectorAll('span[title]')].map((s) => s.getAttribute('title'));
 
-  function routeAddrs() {
-    const out = {};
-    document.querySelectorAll('[class*="OrderRoute_route"]').forEach((r) => {
-      const sp = [...r.querySelectorAll(':scope > span')];
-      if (sp.length < 3) return;
-      const label = sp[sp.length - 1].textContent, addr = sp[sp.length - 2].textContent.trim();
-      if (/Откуда/.test(label)) out.from = addr;
-      else if (/Куда/.test(label)) out.to = addr;
-    });
-    return out;
-  }
+
+function routeAddrs() {
+  const out = {};
+
+  // Сначала ищем адреса внутри карточки с картой заказа
+  const mapLink = [...document.querySelectorAll('a[href*="/map"]')]
+    .find((a) => a.querySelector('span'));
+
+  const root = mapLink || document;
+
+  [...root.querySelectorAll('span')].forEach((label) => {
+    const text = label.textContent
+      .replace(/\u00a0/g, ' ')
+      .trim();
+
+    const address = label.previousElementSibling;
+    if (!address) return;
+
+    const value = address.textContent.trim();
+    if (!value) return;
+
+    if (/Откуда$/.test(text) && !out.from) {
+      out.from = value;
+    }
+
+    if (/Куда$/.test(text) && !out.to) {
+      out.to = value;
+    }
+  });
+
+  return out;
+}
+
 
   async function doCopy(text) {
     if (!text) return alert('Адреса не найдены');
@@ -409,6 +445,200 @@
   }
 
   const COPY_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>';
+
+function getOrderDetail(label) {
+  const dt = [...document.querySelectorAll('dt')]
+    .find(el => el.textContent.trim() === label);
+
+  return dt?.nextElementSibling?.textContent.trim() || '';
+}
+
+function getOrderDateTime() {
+  const datePattern = /\d{1,2}\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\s+в\s+\d{1,2}:\d{2}/i;
+
+  const elements = [...document.querySelectorAll('span, div, time')];
+
+  const found = elements.find(el => {
+    const text = el.textContent.trim();
+    return text.length < 60 && datePattern.test(text);
+  });
+
+  return found?.textContent.trim().match(datePattern)?.[0] || '';
+}
+
+function getOrderCost() {
+  const buttons = [...document.querySelectorAll('button')];
+
+  const orderButton = buttons.find(button => {
+    const label = [...button.querySelectorAll('span')]
+      .some(span => span.textContent.trim() === 'Заказ');
+
+    return label && /\d/.test(button.textContent);
+  });
+
+  const price = orderButton?.querySelector('span.VXlAgJfcNc');
+
+  return price?.textContent
+    .replace(/\u00a0/g, ' ')
+    .trim() || '';
+}
+
+function getDoublePaymentData() {
+  const addresses = routeAddrs();
+
+  const driverLink = document.querySelector('a[href*="/contractors/"]');
+
+const driverName = driverLink
+  ?.querySelector('img[alt]')?.alt.trim() || '';
+
+  const carElement = [...document.querySelectorAll('span, div')]
+    .find(el => {
+      if (el.children.length > 2) return false;
+      return /^[A-ZА-Я0-9]{5,12}\s*·\s*.+$/i.test(el.textContent.trim());
+    });
+
+  const carInfo = carElement?.textContent.trim() || '';
+
+  return {
+    driverName,
+    dateTime: getOrderDateTime(),
+    from: addresses.from || '',
+    to: addresses.to || '',
+    cost: getOrderCost()
+  };
+}
+
+function buildDoublePaymentText(data, language, payment) {
+  const isKz = language === 'kz';
+  const method = payment === 'cash'
+    ? (isKz ? 'қолма-қол ақшамен' : 'наличными')
+    : 'через Kaspi';
+
+  if (isKz) {
+    return `Сәлеметсіз бе, ${data.driverName}!
+
+Сізге «Колёса» таксопаркінен жазып отырмыз. ${data.dateTime} болған тапсырыс бойынша:
+
+📍 Қай жерден: ${data.from}
+📍 Қай жерге: ${data.to}
+💰 Тапсырыс құны: ${data.cost} теңге.
+
+Бізге клиент хабарласты. Ол жол ақысын сізге ${method} төлегенін айтып отыр. Бірақ Яндекс жүйесінде төлем картамен жасалған деп тұр, сонымен қатар клиенттің Яндекс балансынан ақша тағы алынған.
+
+Яғни клиент жол ақысын екі рет төлеп қойған болуы мүмкін.
+
+Осы тапсырыста клиент сізге ${method} төледі ме? Есіңізде бар ма?`;
+  }
+
+  return `Здравствуйте, ${data.driverName}!
+
+Вас беспокоит таксопарк «Колёса». По заказу от ${data.dateTime}:
+
+📍 Откуда: ${data.from}
+📍 Куда: ${data.to}
+💰 Стоимость заказа: ${data.cost} тенге.
+
+С нами связался клиент и сообщил, что оплатил поездку вам ${method}. Однако в системе Яндекс оплата по заказу осталась картой, и с клиента дополнительно списались средства с баланса Яндекса. Получается, клиент мог оплатить поездку дважды.
+
+Подскажите, пожалуйста, действительно ли клиент передавал вам оплату ${method === 'наличными' ? 'наличными' : 'через Kaspi'}? Была ли такая ситуация?`;
+}
+
+function openDoublePaymentPanel(anchor) {
+  document.getElementById('tpl-double-payment')?.remove();
+
+  const r = anchor.getBoundingClientRect();
+  const panel = document.createElement('div');
+
+  panel.id = 'tpl-double-payment';
+  panel.style.cssText = `
+    position:fixed;
+    z-index:100001;
+    top:${Math.min(r.bottom + 6, innerHeight - 190)}px;
+    left:${Math.max(8, Math.min(r.left, innerWidth - 290))}px;
+    width:260px;
+    box-sizing:border-box;
+    background:${C.panel};
+    color:${C.text};
+    border:1px solid ${C.line};
+    border-radius:16px;
+    box-shadow:0 8px 24px rgba(0,0,0,.3);
+    padding:12px;
+    font-family:inherit;
+  `;
+
+  const title = document.createElement('div');
+  title.style.cssText = 'font-size:14px;font-weight:600;margin:4px 4px 12px;';
+  panel.appendChild(title);
+
+  const addChoice = (label, callback) => {
+    const b = makeButton(label, callback);
+    b.style.width = '100%';
+    b.style.textAlign = 'left';
+    b.style.marginBottom = '6px';
+    panel.appendChild(b);
+  };
+
+  const showPayment = language => {
+    panel.replaceChildren();
+
+    title.textContent = 'Клиент каким способом оплатил?';
+    panel.appendChild(title);
+
+    addChoice('Наличными', () => finish(language, 'cash'));
+    addChoice('Kaspi', () => finish(language, 'kaspi'));
+
+    addChoice('← Назад', showLanguage);
+  };
+
+  const showLanguage = () => {
+    panel.replaceChildren();
+
+    title.textContent = 'Выберите язык текста для водителя';
+    panel.appendChild(title);
+
+    addChoice('Русский', () => showPayment('ru'));
+    addChoice('Қазақша', () => showPayment('kz'));
+  };
+
+  const finish = async (language, payment) => {
+    const data = getDoublePaymentData();
+
+    const missing = [];
+    if (!data.driverName) missing.push('ФИО водителя');
+    if (!data.dateTime) missing.push('дата и время');
+    if (!data.from) missing.push('адрес подачи');
+    if (!data.to) missing.push('адрес назначения');
+    if (!data.cost) missing.push('стоимость заказа');
+
+    if (missing.length) {
+      alert('Не удалось найти данные заказа:\n' + missing.join('\n'));
+      return;
+    }
+
+    const text = buildDoublePaymentText(data, language, payment);
+
+    if (await copyText(text)) {
+      panel.remove();
+      toast('Обращение скопировано');
+    } else {
+      alert('Не удалось скопировать текст');
+    }
+  };
+
+  showLanguage();
+  document.body.appendChild(panel);
+
+  setTimeout(() => {
+    const closeOutside = e => {
+      if (!panel.contains(e.target) && e.target !== anchor) {
+        panel.remove();
+        document.removeEventListener('click', closeOutside, true);
+      }
+    };
+
+    document.addEventListener('click', closeOutside, true);
+  }, 0);
+}
 
   function placeSegCopy() {
     const old = [...document.querySelectorAll('.tpl-seg')];
@@ -528,28 +758,151 @@
       const onDetails = /\/details\/?$/.test(path) || tab?.textContent.trim() === 'Детали';
       return onDetails ? 'driver' : null;
     }
-    return /^\/orders\/[^/]+/.test(path) ? 'order' : null;
+        return /^\/orders\/[^/]+\/?$/.test(path) ? 'order' : null;
   };
 
-  function toggleMenu(anchor, page) {
-    const old = document.getElementById('tpl-menu');
-    if (old) return old.remove();
-    const r = anchor.getBoundingClientRect();
-    const m = document.createElement('div');
-    m.id = 'tpl-menu';
-    m.style.cssText = `position:fixed;z-index:100000;top:${r.bottom + 6}px;left:${Math.min(r.left, innerWidth - 270)}px;background:${C.panel};border:1px solid ${C.line};border-radius:16px;box-shadow:0 8px 24px rgba(0,0,0,.3);padding:6px;min-width:250px;`;
-    TEMPLATES.filter((t) => t.page === page).forEach((t) => {
-      const i = document.createElement('div');
-      i.textContent = t.title;
-      i.style.cssText = `padding:9px 12px;cursor:pointer;border-radius:10px;color:${C.text};font-size:14px;font-family:inherit;`;
-      i.onmouseenter = () => (i.style.background = C.sec);
-      i.onmouseleave = () => (i.style.background = '');
-      i.onclick = () => { m.remove(); page === 'order' ? runOrder(t) : openSupport(t); };
-      m.appendChild(i);
+    const MENU_ICONS = {
+    __arrow: '<path d="m9 18 6-6-6-6"/>',
+    '← Назад': '<path d="m12 19-7-7 7-7M19 12H5"/>',
+    'Нет заказов': '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+    'Отвязка Яндекс ID': '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    'Снижение рейтинга': '<path d="M22 17l-8.5-8.5-5 5L2 7"/><path d="M16 17h6v-6"/>',
+    'Снижение приоритета': '<path d="m7 6 5 5 5-5"/><path d="m7 13 5 5 5-5"/>',
+    'Исключение Грузовой': '<path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/>',
+    'Фотоконтроль': '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>',
+    'Фотоконтроль автомобиля': '<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>',
+    'Фотоконтроль паспорта': '<path d="M16 10h2M16 14h2M6.17 15a3 3 0 0 1 5.66 0"/><circle cx="9" cy="11" r="2"/><rect x="2" y="5" width="20" height="14" rx="2"/>',
+    'Фотоконтроль брендинга': '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
+    'Дальние заказы': '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
+    'Завершение заказа': '<path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="m9 11 3 3L22 4"/>',
+    'Клиент вне связи (доставка)': '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/>',
+    'Обращение по оплате': '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+    'Не поступила оплата': '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+    'Клиент не оплатил заказ': '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M2 10h20"/>',
+    'Дешёвые заказы': '<path d="M22 17l-8.5-8.5-5 5L2 7"/><path d="M16 17h6v-6"/>',
+    'Жалобы на клиентов': '<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M12 15h.01M12 7v4"/>',
+    'Отмена заказа клиентом': '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>',
+    'Клиент не вышел': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m17 8 5 5M22 8l-5 5"/>',
+    'Конфликтный клиент': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
+  };
+  const menuSvg = (path, cls) => path
+    ? `<svg class="${cls}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:none;color:${C.muted}">${path}</svg>`
+    : '';  function toggleMenu(anchor, page) {
+  const old = document.getElementById('tpl-menu');
+  if (old) return old.remove();
+
+  const r = anchor.getBoundingClientRect();
+  const m = document.createElement('div');
+  m.id = 'tpl-menu';
+  m.style.cssText = `position:fixed;z-index:100000;top:0;left:${Math.max(8, Math.min(r.left, innerWidth - 290))}px;background:${C.panel};border:1px solid ${C.line};border-radius:16px;box-shadow:0 8px 24px rgba(0,0,0,.3);padding:6px;min-width:270px;box-sizing:border-box;overflow-y:auto;`;
+  const place = () => {
+    if (!m.isConnected) return;
+    const gap = 6, pad = 8;
+    const below = innerHeight - r.bottom - gap - pad;
+    const above = r.top - gap - pad;
+    m.style.maxHeight = '';
+    const h = m.offsetHeight;
+    const down = h <= below || below >= above;
+    const mh = Math.min(h, down ? below : above);
+    m.style.maxHeight = mh + 'px';
+    m.style.top = (down ? r.bottom + gap : r.top - gap - mh) + 'px';
+  };
+  new MutationObserver(place).observe(m, { childList: true });
+  const addItem = (label, onClick, arrow = false) => {
+       const item = document.createElement('div');
+    item.style.cssText = `display:flex;align-items:center;gap:10px;padding:9px 12px;cursor:pointer;border-radius:10px;color:${C.text};font-size:14px;font-family:inherit;transition:background .12s,box-shadow .12s;`;
+    item.innerHTML = menuSvg(MENU_ICONS[label], 'ic') + '<span style="flex:1;min-width:0"></span>' + (arrow ? menuSvg(MENU_ICONS.__arrow, 'ar') : '');
+    item.querySelector('span').textContent = label;
+    const ic = item.querySelector('.ic');
+    item.onmouseenter = () => {
+      item.style.background = C.sec;
+      item.style.boxShadow = `inset 3px 0 0 ${C.yellow}`;
+      if (ic) ic.style.color = C.yellow;
+    };
+    item.onmouseleave = () => {
+      item.style.background = '';
+      item.style.boxShadow = '';
+      if (ic) ic.style.color = C.muted;
+    };
+    item.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onClick();
     });
-    document.body.appendChild(m);
-    setTimeout(() => document.addEventListener('click', () => m.remove(), { once: true }), 0);
-  }
+    m.appendChild(item);
+  };
+
+  const chooseTemplate = (t) => {
+    m.remove();
+    page === 'order' ? runOrder(t) : openSupport(t);
+  };
+
+  const renderPaymentMenu = () => {
+    m.replaceChildren();
+    addItem('← Назад', renderMainMenu);
+
+    const paymentTemplates = ['no_payment', 'client_unpaid', 'cheap_orders']
+      .map((id) => TEMPLATES.find((t) => t.id === id))
+      .filter(Boolean);
+
+    paymentTemplates.forEach((t) => addItem(t.title, () => chooseTemplate(t)));
+  };
+  const renderComplaintMenu = () => {
+    m.replaceChildren();
+    addItem('← Назад', renderMainMenu);
+
+    const complaintTemplates = ['client_cancel', 'client_no_show', 'client_conflict']
+      .map((id) => TEMPLATES.find((t) => t.id === id))
+      .filter(Boolean);
+
+    complaintTemplates.forEach((t) => addItem(t.title, () => chooseTemplate(t)));
+  };
+
+  const renderPhotoMenu = () => {
+    m.replaceChildren();
+    addItem('← Назад', renderMainMenu);
+
+    const photoTemplates = ['photo_car', 'photo_passport', 'photo_branding']
+      .map((id) => TEMPLATES.find((t) => t.id === id))
+      .filter(Boolean);
+
+    photoTemplates.forEach((t) => addItem(t.title, () => chooseTemplate(t)));
+  };
+
+  const renderMainMenu = () => {
+    m.replaceChildren();
+
+    const templates = TEMPLATES.filter((t) => t.page === page);
+
+    if (page === 'order') {
+      templates
+                .filter((t) => !['no_payment', 'client_unpaid', 'cheap_orders', 'client_cancel', 'client_no_show', 'client_conflict'].includes(t.id))
+        .forEach((t) => addItem(t.title, () => chooseTemplate(t)));
+
+      addItem('Обращение по оплате', renderPaymentMenu, true);
+      addItem('Жалобы на клиентов', renderComplaintMenu, true);
+        } else {
+      templates
+        .filter((t) => !['photo_car', 'photo_passport', 'photo_branding'].includes(t.id))
+        .forEach((t) => addItem(t.title, () => chooseTemplate(t)));
+
+      addItem('Ускорение фотоконтроль', renderPhotoMenu, true);
+    }
+  };
+
+  renderMainMenu();
+  document.body.appendChild(m);
+  place();
+  setTimeout(() => {
+    const closeOutside = (e) => {
+      if (!m.contains(e.target)) {
+        m.remove();
+        document.removeEventListener('click', closeOutside, true);
+      }
+    };
+    document.addEventListener('click', closeOutside, true);
+  }, 0);
+}
 
   function makeButton(text, onClick, primary = false) {
     const bg = primary ? C.yellow : C.sec, hv = primary ? C.yellowHover : C.secHover;
@@ -563,16 +916,71 @@
     return b;
   }
 
+  const IC = {
+    tpl: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/>',
+    order: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M12 11h4M12 16h4M8 11h.01M8 16h.01"/>',
+    pin: '<path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>',
+    wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+        user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  };
+  const ICON_ACC = THEME === 'dark' ? C.yellow : '#9A7B00';
+  const svgIcon = (k, size, color) =>
+    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:none">${IC[k]}</svg>`;
+
+  function makeWide(text, icon, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.cssText = `display:flex;align-items:center;gap:10px;width:100%;box-sizing:border-box;height:48px;padding:0 16px;border:none;border-radius:14px;background:${C.sec};color:${C.text};font-size:15px;font-family:inherit;font-weight:600;cursor:pointer;text-align:left;transition:background .15s;`;
+    b.innerHTML = svgIcon(icon, 18, ICON_ACC) +
+      `<span style="flex:1">${text}</span>` + svgIcon('down', 18, C.muted);
+    b.onmouseenter = () => (b.style.background = C.secHover);
+    b.onmouseleave = () => (b.style.background = C.sec);
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onClick(b); });
+    return b;
+  }
+
+  function makeTile(text, icon, onClick, accent = false) {
+    const bg = accent ? 'rgba(252,224,0,.16)' : C.sec;
+    const hv = accent ? 'rgba(252,224,0,.26)' : C.secHover;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.cssText = `display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-width:0;min-height:68px;padding:10px 6px;border:none;border-radius:14px;background:${bg};color:${C.text};font-size:12px;line-height:1.2;font-family:inherit;font-weight:600;cursor:pointer;text-align:center;transition:background .15s;`;
+    b.innerHTML = svgIcon(icon, 18, accent ? ICON_ACC : C.text) + `<span>${text}</span>`;
+    b.onmouseenter = () => (b.style.background = hv);
+    b.onmouseleave = () => (b.style.background = bg);
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onClick(b); });
+    return b;
+  }
+  function makeCompact(text, icon, onClick, chevron = false) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.cssText = `display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:1px solid ${C.line};border-radius:10px;background:${C.sec};color:${C.text};font-size:13px;font-family:inherit;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s;`;
+    b.innerHTML = svgIcon(icon, 15, C.text) + `<span>${text}</span>` + (chevron ? svgIcon('down', 15, C.text) : '');
+    b.querySelectorAll('svg').forEach((v) => (v.style.opacity = '.8'));
+    b.onmouseenter = () => { b.style.background = C.secHover; b.style.borderColor = C.muted; };
+    b.onmouseleave = () => { b.style.background = C.sec; b.style.borderColor = C.line; };
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onClick(b); });
+    return b;
+  }
   function makeWrap(page) {
     const wrap = document.createElement('div');
     wrap.id = 'tpl-wrap';
     wrap.dataset.page = page;
+    if (page === 'order') {
+      wrap.style.cssText = 'display:flex;flex-direction:column;gap:8px;width:100%;box-sizing:border-box;';
+      wrap.appendChild(makeWide('Обращение по шаблону', 'tpl', (b) => toggleMenu(b, page)));
+      const row = document.createElement('div');
+      row.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;';
+      row.appendChild(makeTile('Обращение по заказу', 'order', () => openSearch('order')));
+      row.appendChild(makeTile('Копировать адреса', 'pin', copyOrderAddresses));
+      row.appendChild(makeTile('Двойная оплата', 'wallet', openDoublePaymentPanel, true));
+      wrap.appendChild(row);
+      return wrap;
+    }
     wrap.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
-    wrap.appendChild(makeButton('Обращение по шаблону ▾', (b) => toggleMenu(b, page)));
-    wrap.appendChild(page === 'order'
-      ? makeButton('Обращение по заказу', () => openSearch('order'))
-      : makeButton('Обращение по водителю', () => openSearch('driver')));
-    if (page === 'order') wrap.appendChild(makeButton('Копировать адреса', copyOrderAddresses));
+       wrap.appendChild(makeCompact('Обращение по шаблону', 'tpl', (b) => toggleMenu(b, page), true));
+    wrap.appendChild(makeCompact('Обращение по водителю', 'user', () => openSearch('driver')));
     return wrap;
   }
 
