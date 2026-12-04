@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Fleet: обращение в поддержку по шаблону
 // @namespace    https://github.com/AkzholKozhatai/fleet-userscript
-// @version      1.0.3
+// @version      1.0.4
 // @description  Инструменты и шаблоны обращений для Yandex Fleet
 // @match        https://fleet.yandex.kz/*
 // @run-at       document-start
@@ -1076,4 +1076,343 @@ function openDoublePaymentPanel(anchor) {
     (PENDING.kind ? runFind(PENDING.kind, PENDING.find) : runSupport(PENDING))
       .catch((e) => alert('Шаблон: ' + e.message));
   }
+// ===== Перерегистрация авто: «Существующий» → копия → «Новый» =====
+const VEH_TEXT = ['number', 'vin', 'body_number', 'registration_cert', 'callsign'];
+const VEH_SELECTS = ['Статус', 'Марка', 'Модель', 'Цвет', 'Год', 'Владелец автомобиля', 'КПП', 'Вид топлива'];
+const VEH_CHECKS = ['Оклейка', 'Lightbox'];
+
+const vehRoot = () => [...document.querySelectorAll('h4')]
+  .find((h) => h.textContent.trim() === 'Выбор автомобиля')?.parentElement || null;
+const vehRadio = (label) => vehRoot()?.querySelector(`input[type="radio"][aria-label="${label}"]`);
+const vehLabel = (text) => [...vehRoot().querySelectorAll('label')].find((l) => l.textContent.trim() === text);
+
+function vehSelectBox(label) {
+  const root = vehRoot();
+  for (let el = vehLabel(label)?.parentElement; el && el !== root; el = el.parentElement) {
+    const s = el.querySelector('.Select');
+    if (s) return s;
+  }
+  return null;
+}
+
+function vehRead() {
+  const root = vehRoot();
+  const d = { text: {}, sel: {}, chk: {}, tariffs: [] };
+  VEH_TEXT.forEach((n) => {
+    const v = root.querySelector(`input[name="${n}"]`)?.value.trim();
+    if (v) d.text[n] = v;
+  });
+  VEH_SELECTS.forEach((l) => {
+    const v = vehSelectBox(l)?.querySelector('.Select__single-value')?.textContent.trim();
+    if (v) d.sel[l] = v;
+  });
+  VEH_CHECKS.forEach((l) => { d.chk[l] = !!vehLabel(l)?.querySelector('input[type="checkbox"]')?.checked; });
+  d.tariffs = [...root.querySelectorAll('.Select_multi .Select__multi-value__label')].map((x) => x.textContent.trim());
+  return d;
+}
+
+const vehOpen = (box) => box.querySelector('.Select__control')
+  .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+
+const vehOption = (value) => [...document.querySelectorAll('.Select__option')]
+  .find((o) => o.textContent.trim() === value);
+
+async function vehPick(box, value) {
+  vehOpen(box);
+  const inp = box.querySelector('input.Select__input');
+  if (inp) { await sleep(100); setValue(inp, value); }
+  const opt = await need(() => vehOption(value), `вариант «${value}»`, 8000);
+  opt.click();
+  await sleep(350);
+}
+
+async function vehFill(d) {
+  const root = vehRoot(), miss = [];
+  for (const l of VEH_SELECTS) {
+    if (!d.sel[l]) continue;
+    try { await vehPick(await need(() => vehSelectBox(l), `поле «${l}»`), d.sel[l]); }
+    catch (e) { miss.push(l); }
+  }
+  for (const [n, v] of Object.entries(d.text)) {
+    try { setValue(await need(() => root.querySelector(`input[name="${n}"]`), n), v); }
+    catch (e) { miss.push(n); }
+  }
+  for (const [l, want] of Object.entries(d.chk)) {
+    const cb = vehLabel(l)?.querySelector('input[type="checkbox"]');
+    if (cb && cb.checked !== want) cb.click();
+  }
+  const multi = root.querySelector('.Select_multi');
+  for (const t of d.tariffs) {
+    if (!multi) break;
+    const have = [...multi.querySelectorAll('.Select__multi-value__label')].map((x) => x.textContent.trim());
+    if (have.includes(t)) continue;
+    try {
+      vehOpen(multi);
+      (await need(() => vehOption(t), `тариф «${t}»`, 5000)).click();
+      await sleep(300);
+    } catch (e) { miss.push('тариф ' + t); }
+  }
+  return miss;
+}
+
+let vehBusy = false;
+async function vehRereg() {
+  if (vehBusy) return;
+  vehBusy = true;
+  try {
+    const d = vehRead();
+    if (!d.sel['Марка'] || !d.sel['Модель']) throw new Error('данные авто не найдены на вкладке «Существующий»');
+    const oldNum = vehRoot().querySelector('input[name="number"]');
+    vehRadio('Новый').closest('label').click();
+    await need(() => {
+      const n = vehRoot()?.querySelector('input[name="number"]');
+      return n && (n !== oldNum || !n.value);
+    }, 'пустая форма «Новый»');
+    await sleep(500);
+    const miss = await vehFill(d);
+    toast(miss.length ? 'Не заполнено: ' + miss.join(', ') : 'Данные перенесены, проверьте и сохраните');
+  } catch (e) {
+    alert('Перерегистрация: ' + e.message);
+  } finally {
+    vehBusy = false;
+  }
+}
+
+function vehPlaceBtn() {
+  const root = vehRoot();
+  const ex = document.getElementById('tpl-vehbtn');
+  if (!root || !vehRadio('Существующий')?.checked) { ex?.remove(); return; }
+  if (ex) return;
+  const link = root.querySelector('a[href^="/vehicles/"]');
+  if (!link) return;
+  const b = makeButton('Перерегистрация', vehRereg);
+  b.id = 'tpl-vehbtn';
+  b.style.marginLeft = '12px';
+  link.after(b);
+}
+
+let vehRaf = 0;
+new MutationObserver(() => { cancelAnimationFrame(vehRaf); vehRaf = requestAnimationFrame(vehPlaceBtn); })
+  .observe(document.documentElement, { childList: true, subtree: true });
+// ===== Перерегистрация водителя: копирование → вставка =====
+const RR_KEY = 'fleetRereg';
+const RR_TTL = 30 * 60 * 1000;
+const RR_LABELS = {
+  'driver_profile.last_name': 'Фамилия',
+  'driver_profile.first_name': 'Имя',
+  'driver_profile.middle_name': 'Отчество',
+  'driver_profile.phones[0]': 'Телефон',
+  'driver_profile.tax_identification_number': 'ИИН',
+  'driver_profile.driver_license.number': 'Номер ВУ',
+  'driver_profile.driver_license.issue_date': 'Дата выдачи ВУ',
+  'driver_profile.driver_license.expiration_date': 'Действует до',
+  'driver_profile.license_experience.total_since': 'Стаж с',
+};
+
+function rrSelectBox(label) {
+  const lab = [...document.querySelectorAll('label')].find((l) => l.textContent.trim() === label);
+  for (let el = lab?.parentElement; el && el !== document.body; el = el.parentElement) {
+    const s = el.querySelector('.Select');
+    if (s) return s;
+  }
+  return null;
+}
+
+async function rrPick(box, value) {
+  box.querySelector('.Select__control')
+    .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+  const inp = box.querySelector('input.Select__input');
+  if (inp) { await sleep(100); setValue(inp, value); }
+  const opt = await need(
+    () => [...document.querySelectorAll('.Select__option')].find((o) => o.textContent.trim() === value),
+    `вариант «${value}»`, 5000);
+  opt.click();
+  await sleep(300);
+}
+
+function rrCopy() {
+  const d = { t: Date.now(), text: {}, country: '', deaf: false };
+  Object.keys(RR_LABELS).forEach((n) => { const v = inputVal(n); if (v) d.text[n] = v; });
+  if (!d.text['driver_profile.last_name'] || !d.text['driver_profile.driver_license.number'])
+    return alert('Данные водителя не найдены, дождитесь загрузки карточки');
+  d.country = rrSelectBox('Страна выдачи ВУ')?.querySelector('.Select__single-value')?.textContent.trim() || '';
+  d.deaf = !!document.querySelector('input[type="checkbox"][aria-label="Слабослышащий водитель"]')?.checked;
+  try {
+    localStorage.setItem(RR_KEY, JSON.stringify(d));
+    toast('Скопировано для перереги: ' + Object.keys(d.text).length + ' полей');
+  } catch (e) { alert('Не удалось сохранить данные'); }
+}
+
+async function rrPaste() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(RR_KEY) || 'null'); } catch (e) {}
+  if (!d || Date.now() - d.t > RR_TTL)
+    return alert('Нет скопированных данных. Нажмите «Копировать для перереги» в карточке водителя (данные хранятся 30 минут)');
+  const miss = [];
+  for (const [n, v] of Object.entries(d.text)) {
+    const f = document.querySelector(`input[name="${n}"]`);
+    if (f) setValue(f, v); else miss.push(RR_LABELS[n]);
+  }
+  if (d.country) {
+    const box = rrSelectBox('Страна выдачи ВУ');
+    if (box && box.querySelector('.Select__single-value')?.textContent.trim() !== d.country) {
+      try { await rrPick(box, d.country); } catch (e) { miss.push('Страна выдачи ВУ'); }
+    }
+  }
+  const deaf = document.querySelector('input[type="checkbox"][aria-label="Слабослышащий водитель"]');
+  if (deaf && deaf.checked !== d.deaf) deaf.click();
+  if (miss.length) {
+    alert('Не вставлено: ' + miss.join(', ') +
+      (miss.includes('ИИН') ? '\nИИН есть только в форме «Парковый самозанятый», переключите тип и нажмите вставку ещё раз.' : ''));
+  } else toast('Данные вставлены, проверьте и сохраните');
+}
+
+function rrPlace() {
+  const wrap = document.getElementById('tpl-wrap');
+  const cb = document.getElementById('tpl-rr-copy');
+  if (wrap && wrap.dataset.page === 'driver') {
+    if (!cb) {
+      const b = makeCompact('Копировать для перереги', 'tpl', rrCopy);
+      b.id = 'tpl-rr-copy';
+      wrap.appendChild(b);
+    }
+  } else cb?.remove();
+
+    const pb = document.getElementById('tpl-rr-paste');
+  if (/^\/contractors\/create\/(driver|courier)/.test(location.pathname)) {
+    const sec = document.querySelector('form button[aria-label$=" Детали"]')?.parentElement;
+    if (sec && pb?.parentElement !== sec) {
+      pb?.remove();
+      if (getComputedStyle(sec).position === 'static') sec.style.position = 'relative';
+      const row = document.createElement('div');
+      row.id = 'tpl-rr-paste';
+      row.style.cssText = 'position:absolute;z-index:5;top:16px;left:113px;';
+      row.appendChild(makeCompact('Вставить данные перерегистрации', 'tpl', rrPaste));
+      sec.appendChild(row);
+    }
+  } else pb?.remove();
+}
+
+let rrRaf = 0;
+new MutationObserver(() => { cancelAnimationFrame(rrRaf); rrRaf = requestAnimationFrame(rrPlace); })
+  .observe(document.documentElement, { childList: true, subtree: true });
+// ===== Машина: копировать / вставить =====
+const CR_KEY = 'fleetReregCar';
+const CR_TTL = 30 * 60 * 1000;
+const CR_TEXT = { number: 'Госномер', vin: 'VIN', body_number: 'Номер кузова', registration_cert: 'СТС', callsign: 'Позывной' };
+const CR_SELECTS = ['Статус', 'Марка', 'Модель', 'Цвет', 'Год', 'Владелец автомобиля', 'КПП', 'Вид топлива'];
+const CR_CHECKS = ['Оклейка', 'Lightbox'];
+
+const crRoot = () => [...document.querySelectorAll('h4')]
+  .find((h) => h.textContent.trim() === 'Выбор автомобиля')?.parentElement || null;
+const crRadio = (label) => crRoot()?.querySelector(`input[type="radio"][aria-label="${label}"]`);
+const crLabel = (text) => [...(crRoot()?.querySelectorAll('label') || [])].find((l) => l.textContent.trim() === text);
+
+function crSelectBox(label) {
+  const root = crRoot();
+  for (let el = crLabel(label)?.parentElement; el && el !== root; el = el.parentElement) {
+    const s = el.querySelector('.Select');
+    if (s) return s;
+  }
+  return null;
+}
+const crVal = (box) => box?.querySelector('.Select__single-value')?.textContent.trim() || '';
+const crOpen = (box) => box.querySelector('.Select__control')
+  .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+const crOption = (value) => [...document.querySelectorAll('.Select__option')]
+  .find((o) => o.textContent.trim() === value);
+
+async function crPick(box, value) {
+  crOpen(box);
+  const inp = box.querySelector('input.Select__input');
+  if (inp) { await sleep(100); setValue(inp, value); }
+  (await need(() => crOption(value), `«${value}»`, 6000)).click();
+  await sleep(350);
+}
+
+function crCopy() {
+  const root = crRoot();
+  const d = { t: Date.now(), text: {}, sel: {}, chk: {}, tariffs: [] };
+  Object.keys(CR_TEXT).forEach((n) => {
+    const v = root.querySelector(`input[name="${n}"]`)?.value.trim();
+    if (v) d.text[n] = v;
+  });
+  CR_SELECTS.forEach((l) => { const v = crVal(crSelectBox(l)); if (v) d.sel[l] = v; });
+  CR_CHECKS.forEach((l) => { d.chk[l] = !!crLabel(l)?.querySelector('input[type="checkbox"]')?.checked; });
+  d.tariffs = [...root.querySelectorAll('.Select_multi .Select__multi-value__label')].map((x) => x.textContent.trim());
+  if (!d.sel['Марка'] || !d.sel['Модель']) return alert('Данные авто не найдены, дождитесь загрузки формы');
+  try {
+    localStorage.setItem(CR_KEY, JSON.stringify(d));
+    toast(`Авто скопировано: ${d.sel['Марка']} ${d.sel['Модель']}`);
+  } catch (e) { alert('Не удалось сохранить данные'); }
+}
+
+async function crPaste() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(CR_KEY) || 'null'); } catch (e) {}
+  if (!d || Date.now() - d.t > CR_TTL)
+    return alert('Нет скопированных данных авто. Нажмите «Копировать авто» в режиме «Существующий» (данные хранятся 30 минут)');
+  try { await need(() => crRoot()?.querySelector('input[name="number"]'), 'форма нового авто', 8000); }
+  catch (e) { return alert('Форма нового авто не найдена'); }
+
+  const miss = [];
+  for (const l of CR_SELECTS) {
+    const want = d.sel[l];
+    if (!want) continue;
+    try {
+      const box = await need(() => crSelectBox(l), `поле «${l}»`, 5000);
+      if (crVal(box) !== want) await crPick(box, want);
+    } catch (e) { miss.push(l); }
+  }
+  for (const [n, v] of Object.entries(d.text)) {
+    const f = crRoot()?.querySelector(`input[name="${n}"]`);
+    if (f) setValue(f, v); else miss.push(CR_TEXT[n]);
+  }
+  for (const [l, want] of Object.entries(d.chk)) {
+    const cb = crLabel(l)?.querySelector('input[type="checkbox"]');
+    if (cb && cb.checked !== want) cb.click();
+  }
+  for (const t of d.tariffs) {
+    const multi = crRoot()?.querySelector('.Select_multi');
+    if (!multi) { miss.push('Тарифы'); break; }
+    const have = [...multi.querySelectorAll('.Select__multi-value__label')].map((x) => x.textContent.trim());
+    if (have.includes(t)) continue;
+    try {
+      crOpen(multi);
+      (await need(() => crOption(t), `тариф «${t}»`, 5000)).click();
+      await sleep(300);
+    } catch (e) { miss.push('тариф ' + t); }
+  }
+  if (miss.length) alert('Не вставлено: ' + miss.join(', '));
+  else toast('Авто вставлено, проверьте и сохраните');
+}
+
+function crPlace() {
+  const root = crRoot();
+  const cc = document.getElementById('tpl-car-copy');
+  const pp = document.getElementById('tpl-car-paste');
+  const tabs = root?.querySelector('[role="radiogroup"]')?.parentElement;
+  if (!root || !tabs) { cc?.remove(); pp?.remove(); return; }
+  const isNew = !!crRadio('Новый')?.checked;
+  if (isNew) {
+    cc?.remove();
+    if (!pp) {
+      const b = makeCompact('Вставить авто', 'tpl', crPaste);
+      b.id = 'tpl-car-paste'; b.style.marginLeft = '12px';
+      tabs.appendChild(b);
+    }
+  } else {
+    pp?.remove();
+    if (!cc) {
+      const b = makeCompact('Копировать авто', 'tpl', crCopy);
+      b.id = 'tpl-car-copy'; b.style.marginLeft = '12px';
+      tabs.appendChild(b);
+    }
+  }
+}
+
+let crRaf = 0;
+new MutationObserver(() => { cancelAnimationFrame(crRaf); crRaf = requestAnimationFrame(crPlace); })
+  .observe(document.documentElement, { childList: true, subtree: true });
 })();
+
