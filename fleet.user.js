@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Fleet: обращение в поддержку по шаблону
 // @namespace    https://github.com/AkzholKozhatai/fleet-userscript
-// @version      1.0.4
+// @version      1.0.5
 // @description  Инструменты и шаблоны обращений для Yandex Fleet
 // @match        https://fleet.yandex.kz/*
 // @run-at       document-start
@@ -1076,124 +1076,10 @@ function openDoublePaymentPanel(anchor) {
     (PENDING.kind ? runFind(PENDING.kind, PENDING.find) : runSupport(PENDING))
       .catch((e) => alert('Шаблон: ' + e.message));
   }
-// ===== Перерегистрация авто: «Существующий» → копия → «Новый» =====
-const VEH_TEXT = ['number', 'vin', 'body_number', 'registration_cert', 'callsign'];
-const VEH_SELECTS = ['Статус', 'Марка', 'Модель', 'Цвет', 'Год', 'Владелец автомобиля', 'КПП', 'Вид топлива'];
-const VEH_CHECKS = ['Оклейка', 'Lightbox'];
 
-const vehRoot = () => [...document.querySelectorAll('h4')]
-  .find((h) => h.textContent.trim() === 'Выбор автомобиля')?.parentElement || null;
-const vehRadio = (label) => vehRoot()?.querySelector(`input[type="radio"][aria-label="${label}"]`);
-const vehLabel = (text) => [...vehRoot().querySelectorAll('label')].find((l) => l.textContent.trim() === text);
 
-function vehSelectBox(label) {
-  const root = vehRoot();
-  for (let el = vehLabel(label)?.parentElement; el && el !== root; el = el.parentElement) {
-    const s = el.querySelector('.Select');
-    if (s) return s;
-  }
-  return null;
-}
 
-function vehRead() {
-  const root = vehRoot();
-  const d = { text: {}, sel: {}, chk: {}, tariffs: [] };
-  VEH_TEXT.forEach((n) => {
-    const v = root.querySelector(`input[name="${n}"]`)?.value.trim();
-    if (v) d.text[n] = v;
-  });
-  VEH_SELECTS.forEach((l) => {
-    const v = vehSelectBox(l)?.querySelector('.Select__single-value')?.textContent.trim();
-    if (v) d.sel[l] = v;
-  });
-  VEH_CHECKS.forEach((l) => { d.chk[l] = !!vehLabel(l)?.querySelector('input[type="checkbox"]')?.checked; });
-  d.tariffs = [...root.querySelectorAll('.Select_multi .Select__multi-value__label')].map((x) => x.textContent.trim());
-  return d;
-}
 
-const vehOpen = (box) => box.querySelector('.Select__control')
-  .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
-
-const vehOption = (value) => [...document.querySelectorAll('.Select__option')]
-  .find((o) => o.textContent.trim() === value);
-
-async function vehPick(box, value) {
-  vehOpen(box);
-  const inp = box.querySelector('input.Select__input');
-  if (inp) { await sleep(100); setValue(inp, value); }
-  const opt = await need(() => vehOption(value), `вариант «${value}»`, 8000);
-  opt.click();
-  await sleep(350);
-}
-
-async function vehFill(d) {
-  const root = vehRoot(), miss = [];
-  for (const l of VEH_SELECTS) {
-    if (!d.sel[l]) continue;
-    try { await vehPick(await need(() => vehSelectBox(l), `поле «${l}»`), d.sel[l]); }
-    catch (e) { miss.push(l); }
-  }
-  for (const [n, v] of Object.entries(d.text)) {
-    try { setValue(await need(() => root.querySelector(`input[name="${n}"]`), n), v); }
-    catch (e) { miss.push(n); }
-  }
-  for (const [l, want] of Object.entries(d.chk)) {
-    const cb = vehLabel(l)?.querySelector('input[type="checkbox"]');
-    if (cb && cb.checked !== want) cb.click();
-  }
-  const multi = root.querySelector('.Select_multi');
-  for (const t of d.tariffs) {
-    if (!multi) break;
-    const have = [...multi.querySelectorAll('.Select__multi-value__label')].map((x) => x.textContent.trim());
-    if (have.includes(t)) continue;
-    try {
-      vehOpen(multi);
-      (await need(() => vehOption(t), `тариф «${t}»`, 5000)).click();
-      await sleep(300);
-    } catch (e) { miss.push('тариф ' + t); }
-  }
-  return miss;
-}
-
-let vehBusy = false;
-async function vehRereg() {
-  if (vehBusy) return;
-  vehBusy = true;
-  try {
-    const d = vehRead();
-    if (!d.sel['Марка'] || !d.sel['Модель']) throw new Error('данные авто не найдены на вкладке «Существующий»');
-    const oldNum = vehRoot().querySelector('input[name="number"]');
-    vehRadio('Новый').closest('label').click();
-    await need(() => {
-      const n = vehRoot()?.querySelector('input[name="number"]');
-      return n && (n !== oldNum || !n.value);
-    }, 'пустая форма «Новый»');
-    await sleep(500);
-    const miss = await vehFill(d);
-    toast(miss.length ? 'Не заполнено: ' + miss.join(', ') : 'Данные перенесены, проверьте и сохраните');
-  } catch (e) {
-    alert('Перерегистрация: ' + e.message);
-  } finally {
-    vehBusy = false;
-  }
-}
-
-function vehPlaceBtn() {
-  const root = vehRoot();
-  const ex = document.getElementById('tpl-vehbtn');
-  if (!root || !vehRadio('Существующий')?.checked) { ex?.remove(); return; }
-  if (ex) return;
-  const link = root.querySelector('a[href^="/vehicles/"]');
-  if (!link) return;
-  const b = makeButton('Перерегистрация', vehRereg);
-  b.id = 'tpl-vehbtn';
-  b.style.marginLeft = '12px';
-  link.after(b);
-}
-
-let vehRaf = 0;
-new MutationObserver(() => { cancelAnimationFrame(vehRaf); vehRaf = requestAnimationFrame(vehPlaceBtn); })
-  .observe(document.documentElement, { childList: true, subtree: true });
 // ===== Перерегистрация водителя: копирование → вставка =====
 const RR_KEY = 'fleetRereg';
 const RR_TTL = 30 * 60 * 1000;
@@ -1212,12 +1098,11 @@ const RR_LABELS = {
 function rrSelectBox(label) {
   const lab = [...document.querySelectorAll('label')].find((l) => l.textContent.trim() === label);
   for (let el = lab?.parentElement; el && el !== document.body; el = el.parentElement) {
-    const s = el.querySelector('.Select');
-    if (s) return s;
+    const c = el.querySelector('.Select__control');
+    if (c) return c.parentElement;
   }
   return null;
 }
-
 async function rrPick(box, value) {
   box.querySelector('.Select__control')
     .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
@@ -1297,6 +1182,10 @@ let rrRaf = 0;
 new MutationObserver(() => { cancelAnimationFrame(rrRaf); rrRaf = requestAnimationFrame(rrPlace); })
   .observe(document.documentElement, { childList: true, subtree: true });
 // ===== Машина: копировать / вставить =====
+
+
+
+// ===== Машина: копировать / вставить =====
 const CR_KEY = 'fleetReregCar';
 const CR_TTL = 30 * 60 * 1000;
 const CR_TEXT = { number: 'Госномер', vin: 'VIN', body_number: 'Номер кузова', registration_cert: 'СТС', callsign: 'Позывной' };
@@ -1311,11 +1200,13 @@ const crLabel = (text) => [...(crRoot()?.querySelectorAll('label') || [])].find(
 function crSelectBox(label) {
   const root = crRoot();
   for (let el = crLabel(label)?.parentElement; el && el !== root; el = el.parentElement) {
-    const s = el.querySelector('.Select');
-    if (s) return s;
+    const c = el.querySelector('.Select__control');
+    if (c) return c.parentElement;
   }
   return null;
 }
+const crMulti = () => crRoot()?.querySelector('.Select__value-container--is-multi')
+  ?.closest('.Select__control')?.parentElement || null;
 const crVal = (box) => box?.querySelector('.Select__single-value')?.textContent.trim() || '';
 const crOpen = (box) => box.querySelector('.Select__control')
   .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
@@ -1339,12 +1230,13 @@ function crCopy() {
   });
   CR_SELECTS.forEach((l) => { const v = crVal(crSelectBox(l)); if (v) d.sel[l] = v; });
   CR_CHECKS.forEach((l) => { d.chk[l] = !!crLabel(l)?.querySelector('input[type="checkbox"]')?.checked; });
-  d.tariffs = [...root.querySelectorAll('.Select_multi .Select__multi-value__label')].map((x) => x.textContent.trim());
-  if (!d.sel['Марка'] || !d.sel['Модель']) return alert('Данные авто не найдены, дождитесь загрузки формы');
+  d.tariffs = [...(crMulti()?.querySelectorAll('.Select__multi-value__label') || [])].map((x) => x.textContent.trim());
+  if (!d.sel['Марка'] || !d.sel['Модель']) { alert('Данные авто не найдены, дождитесь загрузки формы'); return false; }
   try {
     localStorage.setItem(CR_KEY, JSON.stringify(d));
     toast(`Авто скопировано: ${d.sel['Марка']} ${d.sel['Модель']}`);
-  } catch (e) { alert('Не удалось сохранить данные'); }
+    return true;
+  } catch (e) { alert('Не удалось сохранить данные'); return false; }
 }
 
 async function crPaste() {
@@ -1361,7 +1253,9 @@ async function crPaste() {
     if (!want) continue;
     try {
       const box = await need(() => crSelectBox(l), `поле «${l}»`, 5000);
-      if (crVal(box) !== want) await crPick(box, want);
+      if (crVal(box) === want) continue;
+      if (box.querySelector('.Select__control--is-disabled')) { miss.push(l + ' (заблокировано)'); continue; }
+      await crPick(box, want);
     } catch (e) { miss.push(l); }
   }
   for (const [n, v] of Object.entries(d.text)) {
@@ -1373,7 +1267,7 @@ async function crPaste() {
     if (cb && cb.checked !== want) cb.click();
   }
   for (const t of d.tariffs) {
-    const multi = crRoot()?.querySelector('.Select_multi');
+    const multi = crMulti();
     if (!multi) { miss.push('Тарифы'); break; }
     const have = [...multi.querySelectorAll('.Select__multi-value__label')].map((x) => x.textContent.trim());
     if (have.includes(t)) continue;
@@ -1414,5 +1308,67 @@ function crPlace() {
 let crRaf = 0;
 new MutationObserver(() => { cancelAnimationFrame(crRaf); crRaf = requestAnimationFrame(crPlace); })
   .observe(document.documentElement, { childList: true, subtree: true });
-})();
 
+// ===== Перерегистрация авто одной кнопкой (использует блок выше) =====
+let vehBusy = false;
+async function vehRereg() {
+  if (vehBusy) return;
+  vehBusy = true;
+  try {
+    if (!crCopy()) return;
+    crRadio('Новый').closest('label').click();
+    await need(() => crRadio('Новый')?.checked, 'режим «Новый»', 5000);
+    await sleep(800);
+    await crPaste();
+  } catch (e) {
+    alert('Перерегистрация: ' + e.message);
+  } finally {
+    vehBusy = false;
+  }
+}
+
+function vehPlaceBtn() {
+  const root = crRoot();
+  const ex = document.getElementById('tpl-vehbtn');
+  if (!root || !crRadio('Существующий')?.checked) { ex?.remove(); return; }
+  if (ex) return;
+  const link = root.querySelector('a[href^="/vehicles/"]');
+  if (!link) return;
+  const b = makeButton('Перерегистрация', vehRereg);
+  b.id = 'tpl-vehbtn';
+  b.style.marginLeft = '12px';
+  link.after(b);
+}
+
+let vehRaf = 0;
+new MutationObserver(() => { cancelAnimationFrame(vehRaf); vehRaf = requestAnimationFrame(vehPlaceBtn); })
+  .observe(document.documentElement, { childList: true, subtree: true });
+
+
+// ===== Не показывать кнопки заказа, пока страница заказа не прогрузилась =====
+const orderGateStyle = document.createElement('style');
+orderGateStyle.textContent =
+  'html:not([data-tpl-order-ready]) #tpl-wrap[data-page="order"] { display: none !important; }';
+(document.head || document.documentElement).appendChild(orderGateStyle);
+
+let ogPath = '', ogSince = 0, ogStart = 0;
+setInterval(() => {
+  const de = document.documentElement;
+  if (location.pathname !== ogPath) {            // перешли на другую страницу, начинаем заново
+    ogPath = location.pathname;
+    ogSince = 0;
+    ogStart = Date.now();
+    de.removeAttribute('data-tpl-order-ready');
+  }
+  if (currentPage() !== 'order') return;
+
+  // заказ считается прогруженным, когда есть ссылка на карту и адреса маршрута
+  const loaded = !!findRouteAnchor() && (segmentButtons().length > 0 || !!routeAddrs().from);
+  if (loaded) { if (!ogSince) ogSince = Date.now(); } else ogSince = 0;
+
+  const stable = ogSince && Date.now() - ogSince >= 400;   // 0,4 с без пропаданий
+  const timeout = Date.now() - ogStart > 8000;             // страховка: через 8 с показать в любом случае
+  if (stable || timeout) de.setAttribute('data-tpl-order-ready', '1');
+}, 200);
+
+})();
