@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Fleet: обращение в поддержку по шаблону
 // @namespace    https://github.com/AkzholKozhatai/fleet-userscript
-// @version      1.0.5
+// @version      1.0.6
 // @description  Инструменты и шаблоны обращений для Yandex Fleet
 // @match        https://fleet.yandex.kz/*
 // @run-at       document-start
@@ -47,6 +47,10 @@
     rating: { key: '_topics.nested.drivers.simple.rating', text: 'Рейтинг и показатели' },
     restrictions: { key: '_topics.nested.drivers.simple.restrictions', text: 'Ограничение доступа к сервису' },
     payment: { key: '_topics.nested.orders_and_bonuses.simple.about_payment', text: 'Вопрос по оплате заказа' },
+    bonus: {
+  key: '_topics.nested.orders_and_bonuses.nested.about_bonus',
+  text: 'Вопрос про бонус'
+},
     complaint: { key: '_topics.nested.orders_and_bonuses.simple.user_complaint', text: 'Жалоба на пользователя' },
     completing: {
       key: '_topics.nested.orders_and_bonuses.simple.help_with_completing_delivery_orders',
@@ -109,14 +113,15 @@
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function selectButton(labelText) {
-    const lab = [...document.querySelectorAll('label')]
-      .find((l) => l.id && l.textContent.trim() === labelText);
+   function selectButton(labelText, nth = 0) {
+    const labs = [...document.querySelectorAll('label')]
+      .filter((l) => l.id && l.textContent.trim() === labelText);
+    const lab = labs[nth];
     return lab && document.querySelector(`button[aria-labelledby~="${CSS.escape(lab.id)}"]`);
   }
 
-  async function pick(label, o) {
-    const btn = await need(() => selectButton(label), `список «${label}»`);
+  async function pick(label, o, nth = 0) {
+    const btn = await need(() => selectButton(label, nth), `список «${label}»`);
     btn.click();
     const opt = await need(
       () => document.querySelector(`li[role="option"][data-key="${o.key}"]`) ||
@@ -174,6 +179,322 @@
     await uncheckAccess();
     keepAccessUnchecked();
   }
+
+async function fillBonusDatePart(label, part, value) {
+  const el = await need(
+    () => [...document.querySelectorAll('[role="spinbutton"]')]
+      .find((x) => (x.getAttribute('aria-label') || '').startsWith(`${part}, ${label},`)),
+    `${part} — ${label}`
+  );
+
+  el.click();
+  el.focus();
+  await sleep(80);
+
+  for (const digit of String(value)) {
+    el.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText',
+      data: digit,
+      bubbles: true,
+      cancelable: true
+    }));
+    await sleep(80);
+  }
+}
+
+async function fillBonusDate(label, iso) {
+  const [year, month, day] = iso.split('-');
+
+  await fillBonusDatePart(label, 'день', Number(day));
+  await fillBonusDatePart(label, 'месяц', Number(month));
+  await fillBonusDatePart(label, 'год', year);
+}
+
+async function fillBonusForm(data) {
+  await uncheckAccess();
+
+  const topicBtn = await need(() => selectButton('Тема'), 'список «Тема»');
+  if (topicBtn.textContent.trim() !== TOPICS.orders.text) {
+    await pick('Тема', TOPICS.orders);
+  }
+
+  // Первый уровень — «Вопрос про бонус»
+  await pick('Подтема', SUB.bonus);
+
+  // Второй уровень — «Бонус водителю за период»
+   await pick('Подтема', {
+    key: '_topics.nested.orders_and_bonuses.nested.about_bonus.simple.driver_bonus',
+    text: 'Бонус водителю за период'
+  }, 1);
+
+  const vu = await need(
+    () => document.querySelector('input[type="text"][aria-required="true"]'),
+    'поле ВУ'
+  );
+  setValue(vu, data.val);
+
+  await fillBonusDate('Дата начала', data.from);
+  await fillBonusDate('Дата окончания', data.to);
+
+  const ta = await need(
+    () => document.querySelector('textarea[aria-required="true"]'),
+    'поле текста обращения'
+  );
+  setValue(ta, data.text);
+
+  await uncheckAccess();
+  keepAccessUnchecked();
+}
+
+async function runBonusSupport(data) {
+  const create = await need(() => {
+    const b = document.querySelector('button[aria-label="Создать запрос в поддержку"]');
+    return b && !b.disabled ? b : null;
+  }, 'кнопка «Создать запрос в поддержку»', 30000);
+
+  create.click();
+  await sleep(500);
+
+  await fillBonusForm(data);
+}
+
+
+const BONUS_MONTHS = {
+  'января': 1, 'февраля': 2, 'марта': 3, 'апреля': 4,
+  'мая': 5, 'июня': 6, 'июля': 7, 'августа': 8,
+  'сентября': 9, 'октября': 10, 'ноября': 11, 'декабря': 12
+};
+
+function readBonusCard(a) {
+  const href = new URL(a.href);
+  const parkId = href.searchParams.get('park_id');
+
+  const token = href.pathname.split('/subvention/')[1]?.split('/')[0];
+  if (!token || !parkId) throw new Error('Не удалось определить карточку бонуса');
+
+  let payload;
+  try {
+    payload = JSON.parse(atob(token.replace(/-/g, '+').replace(/_/g, '/')));
+  } catch (e) {
+    throw new Error('Не удалось прочитать данные карточки бонуса');
+  }
+
+  const periodEl = [...a.querySelectorAll('span')]
+    .find(x => /^\d{1,2}\s*(?:[а-яё]+)?\s*[–-]\s*\d{1,2}\s+[а-яё]+$/i.test(x.textContent.trim()));
+
+  const period = periodEl?.textContent.trim();
+  if (!period) throw new Error('Не найден период бонуса');
+
+  const match = period.match(/^(\d{1,2})\s*([а-яё]+)?\s*[–-]\s*(\d{1,2})\s+([а-яё]+)$/i);
+  if (!match) throw new Error('Не удалось разобрать период бонуса');
+
+  const startDay = Number(match[1]);
+  const startMonthName = match[2] || match[4];
+  const endDay = Number(match[3]);
+  const endMonthName = match[4];
+
+  const startMonth = BONUS_MONTHS[startMonthName.toLowerCase()];
+  const endMonth = BONUS_MONTHS[endMonthName.toLowerCase()];
+
+  if (!startMonth || !endMonth || !payload.start_date) {
+    throw new Error('Не удалось определить даты бонуса');
+  }
+
+  const baseDate = new Date(payload.start_date);
+  let year = baseDate.getFullYear();
+  let endYear = year;
+
+  if (endMonth < startMonth) endYear++;
+
+  const iso = (y, m, d) =>
+    `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+  const progress = a.textContent.match(/(\d+)\s+из\s+(\d+)\s+заказов/i);
+  if (!progress) throw new Error('Не найдено количество заказов');
+
+  const amountEl = [...a.querySelectorAll('div')]
+    .find(x => x.children.length === 0 && x.textContent.includes('₸'));
+
+  const amount = amountEl?.textContent
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s*₸/g, '')
+    .trim();
+
+  if (!amount) throw new Error('Не найдена сумма бонуса');
+
+   return {
+    parkId,
+    val: '',
+    period,
+    from: iso(year, startMonth, startDay),
+    to: iso(endYear, endMonth, endDay),
+    done: progress[1],
+    target: progress[2],
+    amount
+  };
+}
+
+function openBonusSupport(data, mode) {
+  const period = data.period.replace(/\s*[–—-]\s*/, ' по ');   // «5–11 декабря» → «5 по 11 декабря»
+  const facts =
+    `Водитель выполнял заказы с ${period}. ` +
+    `За указанный период он выполнил ${data.done} заказов ` +
+    `на сумму ${data.amount} тенге.`;
+
+  const text = mode === 'missing'
+    ? `Здравствуйте! ${facts} Водитель выполнил условия бонусной программы и не нарушал правила сервиса, однако бонус до сих пор не поступил. Просим проверить начисление, произвести выплату бонуса и сообщить причину его непоступления. Спасибо!`
+    : `Здравствуйте! ${facts}\nПричина обращения:.`;
+
+  go(supportUrl(data.parkId, {
+    fleetBonus: '1',
+    mode,
+    text,
+    val: data.val,
+    from: data.from,
+    to: data.to,
+    period: data.period,
+    done: data.done,
+    target: data.target,
+    amount: data.amount
+  }));
+}
+
+function openBonusMenu(anchor, data) {
+  document.getElementById('tpl-bonus-menu')?.remove();
+
+  const r = anchor.getBoundingClientRect();
+  const panel = document.createElement('div');
+
+  panel.id = 'tpl-bonus-menu';
+  panel.style.cssText = `
+    position:fixed;
+    z-index:100001;
+    top:${Math.min(r.bottom + 6, innerHeight - 130)}px;
+    left:${Math.max(8, Math.min(r.left, innerWidth - 210))}px;
+    width:190px;
+    padding:10px;
+    box-sizing:border-box;
+    background:${C.panel};
+    color:${C.text};
+    border:1px solid ${C.line};
+    border-radius:12px;
+    box-shadow:0 8px 24px rgba(0,0,0,.3);
+  `;
+
+  const add = (label, callback) => {
+    const b = makeButton(label, () => {
+      panel.remove();
+      callback();
+    });
+    b.style.cssText += 'display:block;width:100%;margin:4px 0;text-align:left;';
+    panel.appendChild(b);
+  };
+
+  const choose = (mode) => async () => {
+    try {
+      data.val = await getVU();      // после выбора причины берём ВУ и сразу открываем обращение
+      openBonusSupport(data, mode);
+    } catch (err) {
+      alert('Бонус: ' + err.message);
+    }
+  };
+
+  add('Не поступил', choose('missing'));
+  add('Другая', choose('other'));
+
+  document.body.appendChild(panel);
+}
+
+const vuCache = {};
+const vuNow = () => document.querySelector('input[name="driver_profile.driver_license.number"]')?.value?.trim() || '';
+const vuKey = () => location.pathname.match(/^\/contractors\/([^/]+)/)?.[1] || '';
+
+// запоминаем ВУ, пока открыта вкладка «Детали»
+setInterval(() => {
+  const v = vuNow(), k = vuKey();
+  if (v && k) vuCache[k] = v;
+}, 700);
+
+async function getVU() {
+  const k = vuKey();
+  const v = vuNow();
+  if (v) { vuCache[k] = v; return v; }
+  if (vuCache[k]) return vuCache[k];
+
+  // ВУ нет на вкладке бонусов: на секунду открываем «Детали», читаем и возвращаемся
+  const tabs = [...document.querySelectorAll('nav[aria-label="Вкладки профиля"] [role="tab"]')];
+  const cur = tabs.find((t) => t.getAttribute('aria-selected') === 'true');
+  const det = tabs.find((t) => t.textContent.trim() === 'Детали');
+  if (!det) throw new Error('Не найдено ВУ водителя (вкладка «Детали» не найдена)');
+  det.click();
+  const found = await need(vuNow, 'ВУ на вкладке «Детали»', 8000);
+  vuCache[k] = found;
+  cur?.click();
+  return found;
+}
+
+function placeBonusButtons() {
+  if (!/^\/contractors\/[^/]+/.test(location.pathname)) {
+    document.querySelectorAll('.tpl-bonus-btn').forEach((x) => x.remove());
+    return;
+  }
+
+  const cards = [...document.querySelectorAll('a[href*="/subvention/"]')]
+    .filter((a) => a.textContent.includes('Бонус за заказы'));
+
+  cards.forEach((a) => {
+    if (a.querySelector(':scope > .tpl-bonus-btn')) return;
+    if (getComputedStyle(a).position === 'static') a.style.position = 'relative';
+
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tpl-bonus-btn';
+    b.title = 'Создать обращение по бонусу';
+    b.innerHTML =
+      `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${C.text}" stroke-width="2" ` +
+      `stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>` +
+      `<path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"></path></svg>`;
+
+    // иконка поверх карточки, в потоке не участвует, размер карточки не меняется
+    b.style.cssText = `
+      position:absolute;
+      right:14px;
+      top:50%;
+      transform:translateY(-50%);
+      z-index:3;
+      width:30px;
+      height:30px;
+      padding:0;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      border:1px solid ${C.line};
+      border-radius:8px;
+      background:${C.sec};
+      cursor:pointer;
+    `;
+    b.addEventListener('mouseenter', () => { b.style.background = C.secHover; });
+    b.addEventListener('mouseleave', () => { b.style.background = C.sec; });
+
+    // чтобы клик по иконке не открывал саму карточку бонуса
+    ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend']
+      .forEach((t) => b.addEventListener(t, (e) => e.stopPropagation()));
+
+    b.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+            try {
+        const data = readBonusCard(a);            // читаем карточку, пока мы на «Бонусах»
+        const r = b.getBoundingClientRect();      // запоминаем место для меню
+        openBonusMenu({ getBoundingClientRect: () => r }, data);   // ВУ берём уже после выбора причины
+      } catch (err) {
+        alert('Бонус: ' + err.message);
+      }
+    });
+
+    a.appendChild(b);
+  });
+}
 
   function supportUrl(parkId, hashObj) {
     const pad = (n) => String(n).padStart(2, '0');
@@ -1048,7 +1369,14 @@ function openDoublePaymentPanel(anchor) {
     if (host.lastElementChild !== btn) host.appendChild(btn);
   }
 
-  setInterval(() => { applyShown(); placeToggle(); placeButton(); placeCopy(); placeSegCopy(); }, 700);
+  setInterval(() => {
+  applyShown();
+  placeToggle();
+  placeButton();
+  placeCopy();
+  placeSegCopy();
+  placeBonusButtons();
+}, 700);
 
   async function runSupport({ t, val, car }) {
     const create = await need(() => {
@@ -1067,14 +1395,35 @@ function openDoublePaymentPanel(anchor) {
       history.replaceState(null, '', location.pathname + location.search);
       return { kind, find: p.get('val') || '' };
     }
+        if (p.get('fleetBonus') === '1') {
+      history.replaceState(null, '', location.pathname + location.search);
+      return {
+        bonus: {
+                    mode: p.get('mode'),
+          text: p.get('text') || '',
+          val: p.get('val') || '',
+          from: p.get('from') || '',
+          to: p.get('to') || '',
+          period: p.get('period') || '',
+          done: p.get('done') || '',
+          target: p.get('target') || '',
+          amount: p.get('amount') || '',
+        }
+      };
+    }
     const t = TEMPLATES.find((x) => x.id === p.get('fleetTpl'));
     if (!t) return null;
     history.replaceState(null, '', location.pathname + location.search);
     return { t, val: p.get('val') || '', car: p.get('car') || '' };
   })();
-  if (PENDING) {
-    (PENDING.kind ? runFind(PENDING.kind, PENDING.find) : runSupport(PENDING))
-      .catch((e) => alert('Шаблон: ' + e.message));
+   if (PENDING) {
+    (
+      PENDING.bonus
+        ? runBonusSupport(PENDING.bonus)
+        : PENDING.kind
+          ? runFind(PENDING.kind, PENDING.find)
+          : runSupport(PENDING)
+    ).catch((e) => alert('Шаблон: ' + e.message));
   }
 
 
