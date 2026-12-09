@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Fleet: обращение в поддержку по шаблону
 // @namespace    https://github.com/AkzholKozhatai/fleet-userscript
-// @version      1.0.8
+// @version      1.0.9
 // @description  Инструменты и шаблоны обращений для Yandex Fleet
 // @match        https://fleet.yandex.kz/*
 // @run-at       document-start
@@ -279,35 +279,39 @@ function readBonusCard(a) {
     throw new Error('Не удалось прочитать данные карточки бонуса');
   }
 
+  const M = 'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря';
+  const reRange  = new RegExp(`^(\\d{1,2})\\s*(${M})?\\s*[–—-]\\s*(\\d{1,2})\\s+(${M})$`, 'i'); // «4 – 8 декабря»
+  const reSingle = new RegExp(`^(\\d{1,2})\\s+(${M})$`, 'i');                                  // «5 декабря»
+  const clean = (s) => s.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+
   const periodEl = [...a.querySelectorAll('span')]
-    .find(x => /^\d{1,2}\s*(?:[а-яё]+)?\s*[–-]\s*\d{1,2}\s+[а-яё]+$/i.test(x.textContent.trim()));
+    .find(x => { const t = clean(x.textContent); return reRange.test(t) || reSingle.test(t); });
+  if (!periodEl) throw new Error('Не найден период бонуса');
+  const period = clean(periodEl.textContent);
 
-  const period = periodEl?.textContent.trim();
-  if (!period) throw new Error('Не найден период бонуса');
-
-  const match = period.match(/^(\d{1,2})\s*([а-яё]+)?\s*[–-]\s*(\d{1,2})\s+([а-яё]+)$/i);
-  if (!match) throw new Error('Не удалось разобрать период бонуса');
-
-  const startDay = Number(match[1]);
-  const startMonthName = match[2] || match[4];
-  const endDay = Number(match[3]);
-  const endMonthName = match[4];
+  let startDay, startMonthName, endDay, endMonthName;
+  let m = period.match(reRange);
+  if (m) {
+    startDay = Number(m[1]); endDay = Number(m[3]);
+    endMonthName = m[4]; startMonthName = m[2] || m[4];
+  } else {
+    m = period.match(reSingle);
+    startDay = endDay = Number(m[1]);
+    startMonthName = endMonthName = m[2];
+  }
 
   const startMonth = BONUS_MONTHS[startMonthName.toLowerCase()];
   const endMonth = BONUS_MONTHS[endMonthName.toLowerCase()];
-
   if (!startMonth || !endMonth || !payload.start_date) {
     throw new Error('Не удалось определить даты бонуса');
   }
 
-  const baseDate = new Date(payload.start_date);
-  let year = baseDate.getFullYear();
-  let endYear = year;
+  // start_date в UTC (19:00Z = полночь в Алматы), год берём по местному времени
+  const year = new Date(Date.parse(payload.start_date) + 5 * 3600e3).getUTCFullYear();
+  const endYear = endMonth < startMonth ? year + 1 : year;
 
-  if (endMonth < startMonth) endYear++;
-
-  const iso = (y, m, d) =>
-    `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const iso = (y, mo, d) =>
+    `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
   const progress = a.textContent.match(/(\d+)\s+из\s+(\d+)\s+заказов/i);
   if (!progress) throw new Error('Не найдено количество заказов');
@@ -322,7 +326,7 @@ function readBonusCard(a) {
 
   if (!amount) throw new Error('Не найдена сумма бонуса');
 
-   return {
+  return {
     parkId,
     val: '',
     period,
@@ -1993,52 +1997,72 @@ const BONUS_MONTHS = {
   'сентября': 9, 'октября': 10, 'ноября': 11, 'декабря': 12
 };
 
+
+
 function readBonusCard(a) {
   const href = new URL(a.href);
   const parkId = href.searchParams.get('park_id');
 
   const token = href.pathname.split('/subvention/')[1]?.split('/')[0];
-  if (!token || !parkId) throw new Error('Не удалось определить карточку бонуса');
+  if (!token || !parkId) {
+    throw new Error('Не удалось определить карточку бонуса');
+  }
 
   let payload;
   try {
-    payload = JSON.parse(atob(token.replace(/-/g, '+').replace(/_/g, '/')));
+    const base64 = token.replace(/-/g, '+').replace(/_/g, '/');
+    payload = JSON.parse(atob(base64));
   } catch (e) {
     throw new Error('Не удалось прочитать данные карточки бонуса');
   }
 
-  const periodEl = [...a.querySelectorAll('span')]
-    .find(x => /^\d{1,2}\s*(?:[а-яё]+)?\s*[–-]\s*\d{1,2}\s+[а-яё]+$/i.test(x.textContent.trim()));
+  // Получаем дату из конкретного элемента карточки
+  const dateEl = a.querySelector(
+    '.FrjJEqtbsd.GEXgVjzksc.ouVHkNixKe span'
+  );
 
-  const period = periodEl?.textContent.trim();
-  if (!period) throw new Error('Не найден период бонуса');
+  const period = dateEl?.textContent
+    .replace(/\u00a0/g, ' ')
+    .trim();
 
-  const match = period.match(/^(\d{1,2})\s*([а-яё]+)?\s*[–-]\s*(\d{1,2})\s+([а-яё]+)$/i);
-  if (!match) throw new Error('Не удалось разобрать период бонуса');
+  if (!period) {
+    throw new Error('Не удалось найти дату бонуса в карточке');
+  }
 
-  const startDay = Number(match[1]);
-  const startMonthName = match[2] || match[4];
-  const endDay = Number(match[3]);
-  const endMonthName = match[4];
+  const monthPattern =
+    'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря';
 
-  const startMonth = BONUS_MONTHS[startMonthName.toLowerCase()];
-  const endMonth = BONUS_MONTHS[endMonthName.toLowerCase()];
+  const match = period.match(
+    new RegExp(`^(\\d{1,2})\\s*(${monthPattern})$`, 'i')
+  );
 
-  if (!startMonth || !endMonth || !payload.start_date) {
+  if (!match) {
+    throw new Error('Не удалось разобрать дату бонуса: ' + period);
+  }
+
+  const day = Number(match[1]);
+  const monthName = match[2].toLowerCase();
+  const month = BONUS_MONTHS[monthName];
+
+  if (!month || !payload.start_date) {
     throw new Error('Не удалось определить даты бонуса');
   }
 
   const baseDate = new Date(payload.start_date);
   let year = baseDate.getFullYear();
-  let endYear = year;
-
-  if (endMonth < startMonth) endYear++;
 
   const iso = (y, m, d) =>
     `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
-  const progress = a.textContent.match(/(\d+)\s+из\s+(\d+)\s+заказов/i);
-  if (!progress) throw new Error('Не найдено количество заказов');
+  const date = iso(year, month, day);
+
+  const progress = a.textContent.match(
+    /(\d+)\s+из\s+(\d+)\s+заказов/i
+  );
+
+  if (!progress) {
+    throw new Error('Не найдено количество заказов');
+  }
 
   const amountEl = [...a.querySelectorAll('div')]
     .find(x => x.children.length === 0 && x.textContent.includes('₸'));
@@ -2048,19 +2072,23 @@ function readBonusCard(a) {
     .replace(/\s*₸/g, '')
     .trim();
 
-  if (!amount) throw new Error('Не найдена сумма бонуса');
+  if (!amount) {
+    throw new Error('Не найдена сумма бонуса');
+  }
 
-   return {
+  return {
     parkId,
     val: '',
     period,
-    from: iso(year, startMonth, startDay),
-    to: iso(endYear, endMonth, endDay),
+    from: date,
+    to: date,
     done: progress[1],
     target: progress[2],
     amount
   };
 }
+
+
 
 function openBonusSupport(data, mode) {
   const period = data.period.replace(/\s*[–—-]\s*/, ' по ');   // «5–11 декабря» → «5 по 11 декабря»
@@ -3456,4 +3484,64 @@ setInterval(() => {
   if (stable || timeout) de.setAttribute('data-tpl-order-ready', '1');
 }, 200);
 
+// ===== Кнопки размера кузова (грузовой): S / M / L / XL / XXL =====
+const CARGO_SIZES = {
+  S:   { length: 170, width: 100, height: 90,  cap: 300 },
+  M:   { length: 260, width: 130, height: 150, cap: 700 },
+  L:   { length: 380, width: 180, height: 180, cap: 1400 },
+  XL:  { length: 400, width: 190, height: 200, cap: 2000 },
+  XXL: { length: 500, width: 200, height: 200, cap: 4000 },
+};
+
+function fillCargoSize(key) {
+  const s = CARGO_SIZES[key];
+  const fields = {
+    'cargo_hold_dimensions.length': s.length,
+    'cargo_hold_dimensions.width': s.width,
+    'cargo_hold_dimensions.height': s.height,
+    carrying_capacity: s.cap,
+  };
+  Object.entries(fields).forEach(([n, v]) => {
+    const f = document.querySelector(`input[name="${n}"]`);
+    if (f && !f.disabled) setValue(f, String(v));
+  });
+  toast(`Кузов ${key}: ${s.length}×${s.width}×${s.height} см, ${s.cap} кг`);
+}
+
+function cargoPlace() {
+  const hdr = document.querySelector('button[aria-label$="Параметры грузового отсека"]');
+  const host = hdr?.nextElementSibling;
+  const ex = document.getElementById('tpl-cargo-sizes');
+  if (!hdr || !host) { ex?.remove(); return; }
+  if (ex && ex.parentElement === host) return;
+  ex?.remove();
+
+  const row = document.createElement('div');
+  row.id = 'tpl-cargo-sizes';
+  row.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;';
+
+  const lab = document.createElement('span');
+  lab.textContent = 'Размер кузова:';
+  lab.style.cssText = `font-size:13px;color:${C.muted};margin-right:4px;`;
+  row.appendChild(lab);
+
+  Object.keys(CARGO_SIZES).forEach((k) => {
+    const s = CARGO_SIZES[k];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = k;
+    b.title = `${s.length}×${s.width}×${s.height} см, ${s.cap} кг`;
+    b.style.cssText = `height:30px;min-width:48px;padding:0 12px;border:1px solid ${C.line};border-radius:8px;background:${C.sec};color:${C.text};font-size:13px;font-family:inherit;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s;`;
+    b.onmouseenter = () => { b.style.background = C.secHover; b.style.borderColor = C.muted; };
+    b.onmouseleave = () => { b.style.background = C.sec; b.style.borderColor = C.line; };
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); fillCargoSize(k); });
+    row.appendChild(b);
+  });
+
+  host.prepend(row);
+}
+
+let cargoRaf = 0;
+new MutationObserver(() => { cancelAnimationFrame(cargoRaf); cargoRaf = requestAnimationFrame(cargoPlace); })
+  .observe(document.documentElement, { childList: true, subtree: true });
 })();
