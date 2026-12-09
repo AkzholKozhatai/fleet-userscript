@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Fleet: обращение в поддержку по шаблону
 // @namespace    https://github.com/AkzholKozhatai/fleet-userscript
-// @version      1.0.7
+// @version      1.0.8
 // @description  Инструменты и шаблоны обращений для Yandex Fleet
 // @match        https://fleet.yandex.kz/*
 // @run-at       document-start
@@ -1537,7 +1537,13 @@ new MutationObserver(() => { cancelAnimationFrame(rrRaf); rrRaf = requestAnimati
 // ===== Машина: копировать / вставить =====
 const CR_KEY = 'fleetReregCar';
 const CR_TTL = 30 * 60 * 1000;
-const CR_TEXT = { number: 'Госномер', vin: 'VIN', body_number: 'Номер кузова', registration_cert: 'СТС', callsign: 'Позывной' };
+const CR_TEXT = {
+  number: 'Госномер', vin: 'VIN', body_number: 'Номер кузова', registration_cert: 'СТС', callsign: 'Позывной',
+  'cargo_hold_dimensions.length': 'Длина кузова',
+  'cargo_hold_dimensions.width': 'Ширина кузова',
+  'cargo_hold_dimensions.height': 'Высота кузова',
+  carrying_capacity: 'Грузоподъёмность'
+};
 const CR_SELECTS = ['Статус', 'Марка', 'Модель', 'Цвет', 'Год', 'Владелец автомобиля', 'КПП', 'Вид топлива'];
 const CR_CHECKS = ['Оклейка', 'Lightbox'];
 
@@ -3329,15 +3335,7 @@ async function crPaste() {
       await crPick(box, want);
     } catch (e) { miss.push(l); }
   }
-  for (const [n, v] of Object.entries(d.text)) {
-    const f = crRoot()?.querySelector(`input[name="${n}"]`);
-    if (f) setValue(f, v); else miss.push(CR_TEXT[n]);
-  }
-  for (const [l, want] of Object.entries(d.chk)) {
-    const cb = crLabel(l)?.querySelector('input[type="checkbox"]');
-    if (cb && cb.checked !== want) cb.click();
-  }
-  for (const t of d.tariffs) {
+    for (const t of d.tariffs) {
     const multi = crMulti();
     if (!multi) { miss.push('Тарифы'); break; }
     const have = [...multi.querySelectorAll('.Select__multi-value__label')].map((x) => x.textContent.trim());
@@ -3347,6 +3345,22 @@ async function crPaste() {
       (await need(() => crOption(t), `тариф «${t}»`, 5000)).click();
       await sleep(300);
     } catch (e) { miss.push('тариф ' + t); }
+  }
+
+  // если копировали габариты, ждём, пока блок «Параметры грузового отсека» появится
+  if (Object.keys(d.text).some((n) => n.startsWith('cargo_') || n === 'carrying_capacity')) {
+    try { await need(() => crRoot()?.querySelector('input[name="carrying_capacity"]'), 'блок грузового отсека', 5000); }
+    catch (e) {}
+  }
+
+  for (const [n, v] of Object.entries(d.text)) {
+    const f = crRoot()?.querySelector(`input[name="${n}"]`);
+    if (f) setValue(f, v); else miss.push(CR_TEXT[n]);
+  }
+
+  for (const [l, want] of Object.entries(d.chk)) {
+    const cb = crLabel(l)?.querySelector('input[type="checkbox"]');
+    if (cb && cb.checked !== want) cb.click();
   }
   if (miss.length) alert('Не вставлено: ' + miss.join(', '));
   else toast('Авто вставлено, проверьте и сохраните');
